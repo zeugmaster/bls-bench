@@ -1,0 +1,18 @@
+[target.riscv32imc-unknown-none-elf]
+runner = "espflash flash --monitor"
+rustflags = [
+  "-C", "link-arg=-Tlinkall.x",
+  "-C", "link-arg=--undefined=esp_app_desc",
+]
+
+[build]
+target = "riscv32imc-unknown-none-elf"
+
+# Tell `cc` (used by blst's build.rs) how to cross-compile C for RV32 with the
+# Apple-bundled clang. Apple Clang accepts `--target=riscv32-unknown-none-elf`
+# but doesn't ship a riscv32 binutils, so we point AR at the bundled
+# `llvm-ar` from the rust toolchain.
+[env]
+CC_riscv32imc-unknown-none-elf  = "clang"
+CFLAGS_riscv32imc-unknown-none-elf = "--target=riscv32-unknown-none-elf -march=rv32imc -mabi=ilp32 -ffreestanding -O3 -fno-stack-protector"
+AR_riscv32imc-unknown-none-elf  = "/Users/dariolass/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/llvm-ar"

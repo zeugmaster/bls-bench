@@ -1,0 +1,19 @@
+[package]
+name = "esp32c3-bench-blst"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# blst — Supranational's BLS12-381. We pull it in with `portable` to force
+# the C fallback (no x86/ARM asm) and `no-threads` to keep it embedded-friendly.
+blst = { version = "0.3", default-features = false, features = ["portable", "no-threads"] }
+
+esp-hal = { version = "1.0.0", features = ["esp32c3", "unstable"] }
+esp-println = { version = "0.15", features = ["esp32c3", "log-04"] }
+esp-backtrace = { version = "0.17", features = ["esp32c3", "panic-handler", "println"] }
+esp-bootloader-esp-idf = { version = "0.5", features = ["esp32c3"] }
+
+linked_list_allocator = { version = "0.10", default-features = false }
+critical-section = "1"

@@ -1,0 +1,26 @@
+[package]
+name = "esp32c3-bench"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bls-cashu-crypto = { path = "../crypto" }
+bls12_381 = { workspace = true }
+group = { workspace = true }
+ff = { workspace = true }
+
+esp-hal = { version = "1.0.0", features = ["esp32c3", "unstable"] }
+esp-println = { version = "0.15", features = ["esp32c3", "log-04"] }
+esp-backtrace = { version = "0.17", features = ["esp32c3", "panic-handler", "println"] }
+# Skip esp-alloc — its global_allocator panics on 0-byte allocations
+# (which the bls12_381 pairing path triggers). Use linked_list_allocator
+# directly so we can wrap it to tolerate zero-size allocations.
+linked_list_allocator = { version = "0.10", default-features = false }
+esp-bootloader-esp-idf = { version = "0.5", features = ["esp32c3"] }
+
+# These are not strictly required but cut down on RAM dramas.
+critical-section = "1"
+
+# Profiles live at the workspace root (Cargo enforces this).

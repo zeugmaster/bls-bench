@@ -1,0 +1,19 @@
+[package]
+name = "host-bench"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bls-cashu-crypto = { path = "../crypto" }
+bls12_381 = { workspace = true }
+group = { workspace = true }
+ff = { workspace = true }
+
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "cashu_bls"
+harness = false

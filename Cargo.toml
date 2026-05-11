@@ -5,6 +5,7 @@ members = [
     "host-bench",
     "esp32c3-bench",
     "esp32c3-bench-blst",
+    "esp32-bench-mpi",
 ]
 
 # esp32c3-bench uses a custom target — keep it out of default builds so
@@ -40,3 +41,9 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 debug = false
+
+# Vendored + patched blst: no_asm.h's mul_mont_n is redirected to the MPI
+# peripheral (see esp32c3-bench-blst/vendor/blst/blst/src/no_asm.h). Only the
+# esp32c3-bench-blst crate consumes blst, so this patch is otherwise inert.
+[patch.crates-io]
+blst = { path = "esp32c3-bench-blst/vendor/blst" }

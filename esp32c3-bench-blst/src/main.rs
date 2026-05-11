@@ -26,6 +26,8 @@ extern crate alloc;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
+mod mpi;
+
 use alloc::vec::Vec;
 use core::hint::black_box;
 use core::mem::{size_of, MaybeUninit};
@@ -34,11 +36,12 @@ use esp_hal::time::Instant;
 use esp_println::println;
 
 use blst::{
-    blst_bendian_from_scalar, blst_final_exp, blst_fp12, blst_fp12_finalverify, blst_fp12_mul,
-    blst_fp12_one, blst_fr, blst_fr_from_scalar, blst_fr_inverse, blst_hash_to_g1, blst_miller_loop,
-    blst_p1, blst_p1_add, blst_p1_affine, blst_p1_compress, blst_p1_generator, blst_p1_mult,
-    blst_p1_to_affine, blst_p2, blst_p2_affine, blst_p2_generator, blst_p2_mult, blst_p2_to_affine,
-    blst_scalar, blst_scalar_from_be_bytes, blst_scalar_from_fr,
+    blst_bendian_from_scalar, blst_fp, blst_fp12, blst_fp12_finalverify, blst_fp12_mul,
+    blst_fp12_one, blst_fp_from_uint32, blst_fp_mul, blst_fp_sqr, blst_fr, blst_fr_from_scalar,
+    blst_fr_inverse, blst_hash_to_g1, blst_lendian_from_scalar, blst_miller_loop, blst_p1,
+    blst_p1_add, blst_p1_affine, blst_p1_compress, blst_p1_mult, blst_p1_to_affine, blst_p2,
+    blst_p2_affine, blst_p2_generator, blst_p2_mult, blst_p2_to_affine, blst_scalar,
+    blst_scalar_from_be_bytes, blst_scalar_from_fr,
 };
 
 const DST: &[u8] = b"CASHU_BLS12_381_G1_XMD:SHA-256_SSWU_RO_";
@@ -165,6 +168,16 @@ fn scalar_to_be(s: &blst_scalar) -> [u8; 32] {
     out
 }
 
+/// blst's `blst_p1_mult` / `blst_p2_mult` take the scalar as a *little-endian*
+/// byte array (matching `blst_scalar`'s internal layout). Using big-endian here
+/// silently byte-reverses the scalar — which made the BDHKE blinding fail to
+/// cancel (`reverse(r⁻¹)·reverse(r) ≠ 1`) and broke verification.
+fn scalar_to_le(s: &blst_scalar) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    unsafe { blst_lendian_from_scalar(out.as_mut_ptr(), s) };
+    out
+}
+
 fn invert_scalar(r: &blst_scalar) -> blst_scalar {
     let r_fr = fr_from_scalar(r);
     let mut inv_fr = blst_fr::default();
@@ -189,14 +202,14 @@ fn hash_to_g1(msg: &[u8]) -> blst_p1 {
 }
 
 fn p1_mul(p: &blst_p1, scalar: &blst_scalar) -> blst_p1 {
-    let bytes = scalar_to_be(scalar);
+    let bytes = scalar_to_le(scalar);
     let mut out = blst_p1::default();
     unsafe { blst_p1_mult(&mut out, p, bytes.as_ptr(), 256) };
     out
 }
 
 fn p2_mul(p: &blst_p2, scalar: &blst_scalar) -> blst_p2 {
-    let bytes = scalar_to_be(scalar);
+    let bytes = scalar_to_le(scalar);
     let mut out = blst_p2::default();
     unsafe { blst_p2_mult(&mut out, p, bytes.as_ptr(), 256) };
     out
@@ -393,7 +406,7 @@ fn build_proofs_distinct_keys(
     for i in 0..n {
         let sk = det_scalar(0x3000 + i as u64);
         let mut k2 = blst_p2::default();
-        let sk_be = scalar_to_be(&sk);
+        let sk_be = scalar_to_le(&sk);
         unsafe { blst_p2_mult(&mut k2, blst_p2_generator(), sk_be.as_ptr(), 256) };
 
         let secret = format!("proof-d-{i}");
@@ -410,10 +423,192 @@ fn build_proofs_distinct_keys(
     (cs, secrets, k2s, rs)
 }
 
+// ---------------------------------------------------------------------------
+// MPI microbench. Times `blst_fp_mul` and `blst_fp_sqr` (the user-facing
+// canonical-form mul/sqr — each does 2-3 internal Mont muls including in/out
+// conversion) against the C3 RSA peripheral driven directly:
+//
+//   - `mul_mod_default`    (1 peripheral call = 2× kernel mul_mont_384)
+//   - `mul_mod_workaround` (1 peripheral call = 1× kernel mul_mont_384)
+//
+// Outputs raw per-call µs. Ratio interpretation is in RESULTS.md.
+// ---------------------------------------------------------------------------
+fn mpi_microbench() {
+    println!();
+    println!("===============================================================");
+    println!("MPI peripheral microbench — Fp mul over the BLS12-381 prime");
+    println!("===============================================================");
+
+    mpi::init();
+
+    // Two non-trivial 384-bit operands (canonical form, < p).
+    // Take a := 0x...DEAD..., b := 0x...BEEF...; both well below p.
+    let a_words: [u32; 12] = [
+        0xDEAD_BEEF, 0x1234_5678, 0xCAFE_F00D, 0xDEAD_BABE,
+        0x0123_4567, 0x89AB_CDEF, 0x5555_AAAA, 0x3333_5555,
+        0x7777_8888, 0x1111_2222, 0x4444_6666, 0x0000_FACE,
+    ];
+    let b_words: [u32; 12] = [
+        0xBEEF_DEAD, 0x8765_4321, 0xF00D_CAFE, 0xBABE_DEAD,
+        0x7654_3210, 0xFEDC_BA98, 0xAAAA_5555, 0x5555_3333,
+        0x8888_7777, 0x2222_1111, 0x6666_4444, 0x0000_F00D,
+    ];
+
+    let mut a_fp = blst_fp::default();
+    let mut b_fp = blst_fp::default();
+    unsafe {
+        blst_fp_from_uint32(&mut a_fp, a_words.as_ptr());
+        blst_fp_from_uint32(&mut b_fp, b_words.as_ptr());
+    }
+
+    println!();
+    println!("--- software (blst portable C, canonical-form Fp ops) ---");
+
+    time_it(format_args!("blst_fp_mul (canonical)"), 32, || {
+        let mut out = blst_fp::default();
+        unsafe { blst_fp_mul(&mut out, black_box(&a_fp), black_box(&b_fp)) };
+        let _ = black_box(out);
+    });
+
+    time_it(format_args!("blst_fp_sqr (canonical)"), 32, || {
+        let mut out = blst_fp::default();
+        unsafe { blst_fp_sqr(&mut out, black_box(&a_fp)) };
+        let _ = black_box(out);
+    });
+
+    println!();
+    println!("--- diagnostic: is the MPI mul_mont bit-exact vs blst's software? ---");
+    {
+        // BLS12-381 RR = (1<<768) mod p, 32-bit limbs (from blst consts.c).
+        const RR: [u32; 12] = [
+            0x1c341746, 0xf4df1f34, 0x09d104f1, 0x0a76e6a6,
+            0x4c95b6d5, 0x8de5476c, 0x939d83c0, 0x67eb88a9,
+            0xb519952d, 0x9a793e85, 0x92cae3aa, 0x11988fe5,
+        ];
+        const ONE: [u32; 12] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+        let sw_ab = mpi::sw_mont_mul_384(&a_words, &b_words, &mpi::BLS12_381_P, mpi::BLS12_381_M_PRIME);
+        let mpi_ab = mpi::mpi_mont_mul_384_pub(&a_words, &b_words, &mpi::BLS12_381_P, mpi::BLS12_381_M_PRIME);
+        println!(
+            "sw  mul_mont(a,b)[0..2] = {:08X} {:08X}",
+            sw_ab[0], sw_ab[1]
+        );
+        println!(
+            "mpi mul_mont(a,b)[0..2] = {:08X} {:08X}   match={}",
+            mpi_ab[0], mpi_ab[1], sw_ab == mpi_ab
+        );
+
+        // Radix check: mont_mul(mont_mul(a, 1), RR) should == a if the op is
+        // x*y*R^-1 (blst's convention). If it's x*y*R^-2, the round-trip
+        // leaves a*R^-2 instead.
+        let sw_rt = mpi::sw_mont_mul_384(
+            &mpi::sw_mont_mul_384(&a_words, &ONE, &mpi::BLS12_381_P, mpi::BLS12_381_M_PRIME),
+            &RR, &mpi::BLS12_381_P, mpi::BLS12_381_M_PRIME,
+        );
+        let mpi_rt = mpi::mpi_mont_mul_384_pub(
+            &mpi::mpi_mont_mul_384_pub(&a_words, &ONE, &mpi::BLS12_381_P, mpi::BLS12_381_M_PRIME),
+            &RR, &mpi::BLS12_381_P, mpi::BLS12_381_M_PRIME,
+        );
+        println!(
+            "sw  round-trip == a? {}   (sw_rt[0]={:08X}, a[0]={:08X})",
+            sw_rt == a_words, sw_rt[0], a_words[0]
+        );
+        println!(
+            "mpi round-trip == a? {}   (mpi_rt[0]={:08X})",
+            mpi_rt == a_words, mpi_rt[0]
+        );
+    }
+
+    println!();
+    println!("--- C3 RSA peripheral, 384-bit modular mul ---");
+
+    let mut out = [0u32; mpi::N_WORDS];
+
+    // Sanity check: peripheral produces *something* nonzero.
+    mpi::mul_mod_default(
+        &a_words,
+        &b_words,
+        &mpi::BLS12_381_P,
+        mpi::BLS12_381_M_PRIME,
+        &mut out,
+    );
+    let any_nonzero = out.iter().any(|&w| w != 0);
+    let in_range = out.iter().rev().zip(mpi::BLS12_381_P.iter().rev()).any(|(o, p)| o < p);
+    println!(
+        "MPI default sanity:    nonzero={} in_range_lt_p={} first_word=0x{:08X}",
+        any_nonzero, in_range, out[0]
+    );
+
+    mpi::mul_mod_workaround(
+        &a_words,
+        &b_words,
+        &mpi::BLS12_381_P,
+        mpi::BLS12_381_M_PRIME,
+        &mut out,
+    );
+    let any_nonzero = out.iter().any(|&w| w != 0);
+    let in_range = out.iter().rev().zip(mpi::BLS12_381_P.iter().rev()).any(|(o, p)| o < p);
+    println!(
+        "MPI workaround sanity: nonzero={} in_range_lt_p={} first_word=0x{:08X}",
+        any_nonzero, in_range, out[0]
+    );
+
+    time_it(format_args!("MPI default    (X·Y·R^-2 mod p)"), 32, || {
+        mpi::mul_mod_default(
+            black_box(&a_words),
+            black_box(&b_words),
+            &mpi::BLS12_381_P,
+            mpi::BLS12_381_M_PRIME,
+            &mut out,
+        );
+        let _ = black_box(out);
+    });
+
+    time_it(format_args!("MPI workaround (X·Y·R^-1 mod p)"), 32, || {
+        mpi::mul_mod_workaround(
+            black_box(&a_words),
+            black_box(&b_words),
+            &mpi::BLS12_381_P,
+            mpi::BLS12_381_M_PRIME,
+            &mut out,
+        );
+        let _ = black_box(out);
+    });
+
+    // Chained 100× to amortize per-call peripheral start-up cost so we see
+    // closer to steady-state per-mul cost.
+    time_it(format_args!("MPI workaround × 100 chained"), 8, || {
+        let mut acc = a_words;
+        for _ in 0..100 {
+            mpi::mul_mod_workaround(
+                &acc,
+                black_box(&b_words),
+                &mpi::BLS12_381_P,
+                mpi::BLS12_381_M_PRIME,
+                &mut out,
+            );
+            acc = out;
+        }
+        let _ = black_box(acc);
+    });
+
+    time_it(format_args!("blst_fp_mul × 100 chained"), 8, || {
+        let mut acc = a_fp;
+        for _ in 0..100 {
+            let mut tmp = blst_fp::default();
+            unsafe { blst_fp_mul(&mut tmp, &acc, black_box(&b_fp)) };
+            acc = tmp;
+        }
+        let _ = black_box(acc);
+    });
+}
+
 #[esp_hal::main]
 fn main() -> ! {
     let _peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
     init_heap();
+
+    mpi_microbench();
 
     println!();
     println!("===============================================================");
@@ -424,7 +619,7 @@ fn main() -> ! {
     println!("setup: mint key");
     let sk = det_scalar(0xCA5);
     let mut k2 = blst_p2::default();
-    let sk_be = scalar_to_be(&sk);
+    let sk_be = scalar_to_le(&sk);
     unsafe { blst_p2_mult(&mut k2, blst_p2_generator(), sk_be.as_ptr(), 256) };
 
     println!("setup: one issued proof");
@@ -435,6 +630,14 @@ fn main() -> ! {
     let c_one = step3_alice(&c_blinded_one, &r_one);
 
     println!("setup: done");
+
+    // Correctness gate: with MPI-backed mul_mont these must still hold. If the
+    // peripheral path were wrong, blst's arithmetic would be garbage and these
+    // would be false (or the issued proof wouldn't round-trip).
+    let kv_ok = keyed_verification(&sk, &c_one, secret_one);
+    let pv_ok = pairing_verification(&k2, &c_one, secret_one);
+    println!("correctness: keyed_verification={kv_ok}  pairing_verification={pv_ok}");
+
     println!();
     println!("--- per-proof BDHKE ops (multiplicative blinding) ---");
 

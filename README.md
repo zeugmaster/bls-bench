@@ -46,18 +46,19 @@ against the C3's double-mul quirk + the modexp-early-exit workaround. Not a
 Cashu-scheme bench. Needs the Xtensa Rust toolchain (`espup install`); build
 with `cargo +esp run --release` from that crate.
 
-## ⚠️ Superseded: `crypto/` + `esp32c3-bench/` + `host-bench/`
+## ⚠️ Superseded: `legacy/`
 
-These predate PR #999 as a reference. They mock an **additive**-blinding BDHKE
+The `legacy/crypto/`, `legacy/esp32c3-bench/`, `legacy/host-bench/` crates
+predate PR #999 as a reference. They mock an **additive**-blinding BDHKE
 (`B' = Y + r·G`, `C = C' − r·K`) — which is **not** what PR #999 does, and would
 force the mint key onto both G1 (for the `− r·K` unblind) and G2 (for the
 pairing check) = 144-byte keyset keys. They also still hash with a placeholder
 DST and use the pure-Rust `bls12_381` (zkcrypto) backend rather than `blst`.
 
-**Kept only for the historical pure-Rust-vs-`blst` per-primitive comparison**
-(the ~9-40×-per-op gap is interesting; see `RESULTS.md`). Do not use them for
-protocol-accurate numbers — use `esp32c3-bench-blst/` for anything that needs
-to match PR #999.
+They live under [`legacy/`](legacy/) and are **kept only for the historical
+pure-Rust-vs-`blst` per-primitive comparison** (the ~9-40×-per-op gap is
+interesting; see `RESULTS.md`). Do not use them for protocol-accurate numbers —
+use `esp32c3-bench-blst/` for anything that needs to match PR #999.
 
 ## Layout
 
@@ -67,9 +68,10 @@ bls-bench/
 │   ├── src/mpi.rs            MPI peripheral driver + mpi_mul_mont_n
 │   └── vendor/blst/          vendored+patched blst 0.3.16
 ├── esp32-bench-mpi/        ← original-ESP32 (Xtensa) MPI hardware microbench
-├── crypto/                 ← SUPERSEDED: additive-blinding mock (zkcrypto backend)
-├── esp32c3-bench/          ← SUPERSEDED: runs the additive mock on ESP32-C3
-└── host-bench/             ← SUPERSEDED: criterion host baseline for the additive mock
+└── legacy/                 ← ⚠️ SUPERSEDED — additive-blinding mock, not PR #999
+    ├── crypto/               additive-blinding BDHKE mock (zkcrypto backend)
+    ├── esp32c3-bench/        runs the mock on ESP32-C3
+    └── host-bench/           criterion host baseline for the mock
 ```
 
 ## Hardware
@@ -87,7 +89,7 @@ cd esp32c3-bench-blst && cargo run --release
 cd esp32-bench-mpi && cargo +esp run --release
 
 # Superseded — historical pure-Rust comparison only
-cd esp32c3-bench && cargo run --release
+cd legacy/esp32c3-bench && cargo run --release
 cargo bench -p host-bench
 ```
 

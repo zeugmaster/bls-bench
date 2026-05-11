@@ -9,10 +9,10 @@ batch verify via random linear combinations grouped by unique keyset, DLEQ
 removed. Backend: `blst` 0.3.16, vendored + patched, portable C on RV32IMC,
 with the Montgomery multiply/square offloaded to the chip's RSA/MPI peripheral.
 
-The `crypto/` + `esp32c3-bench/` + `host-bench/` crates are a *superseded*
+The `legacy/crypto/` + `legacy/esp32c3-bench/` + `legacy/host-bench/` crates are a *superseded*
 mock that used additive blinding and the pure-Rust `bls12_381` backend — see
 the bottom of this file for the (still-interesting) pure-Rust-vs-`blst` gap,
-and `crypto/src/lib.rs` for why those are no longer the reference.
+and `legacy/crypto/src/lib.rs` for why those are no longer the reference.
 
 [pr]: https://github.com/cashubtc/nutshell/pull/999
 
@@ -179,7 +179,7 @@ then the full Cashu-on-BLS operation sweep.
 
 ## Appendix — pure-Rust (`bls12_381`) vs `blst`, on RV32
 
-From the *superseded* `crypto/` + `esp32c3-bench/` mock (additive blinding, a
+From the *superseded* `legacy/crypto/` + `legacy/esp32c3-bench/` mock (additive blinding, a
 placeholder DST — so **not** an op-for-op match with the table above; treat as
 order-of-magnitude only). It's why this project uses `blst`:
 

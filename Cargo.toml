@@ -8,18 +8,18 @@ members = [
     "esp32-bench-mpi",
     # SUPERSEDED: an early mock with *additive* blinding (not PR #999) on the
     # pure-Rust zkcrypto backend. Kept only for the historical pure-Rust-vs-blst
-    # comparison; see crypto/src/lib.rs for why these are no longer the reference.
-    "crypto",
-    "host-bench",
-    "esp32c3-bench",
+    # comparison; see legacy/README.md and legacy/crypto/src/lib.rs.
+    "legacy/crypto",
+    "legacy/host-bench",
+    "legacy/esp32c3-bench",
 ]
 
 # The embedded crates use custom targets (RV32 / Xtensa), so a host `cargo build`
 # can only build the host-buildable (superseded) crates. Run the embedded benches
 # explicitly: `cd esp32c3-bench-blst && cargo run --release`.
 default-members = [
-    "crypto",
-    "host-bench",
+    "legacy/crypto",
+    "legacy/host-bench",
 ]
 
 [workspace.package]

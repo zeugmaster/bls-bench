@@ -1,15 +1,22 @@
 [workspace]
 resolver = "2"
 members = [
+    # The bench that matters — ports cashubtc/nutshell PR #999 (multiplicative
+    # blinding, blst + MPI peripheral). See README.md / RESULTS.md.
+    "esp32c3-bench-blst",
+    # Original-ESP32 (Xtensa) MPI hardware microbench.
+    "esp32-bench-mpi",
+    # SUPERSEDED: an early mock with *additive* blinding (not PR #999) on the
+    # pure-Rust zkcrypto backend. Kept only for the historical pure-Rust-vs-blst
+    # comparison; see crypto/src/lib.rs for why these are no longer the reference.
     "crypto",
     "host-bench",
     "esp32c3-bench",
-    "esp32c3-bench-blst",
-    "esp32-bench-mpi",
 ]
 
-# esp32c3-bench uses a custom target — keep it out of default builds so
-# `cargo build` from the root does the host stuff and leaves embedded alone.
+# The embedded crates use custom targets (RV32 / Xtensa), so a host `cargo build`
+# can only build the host-buildable (superseded) crates. Run the embedded benches
+# explicitly: `cd esp32c3-bench-blst && cargo run --release`.
 default-members = [
     "crypto",
     "host-bench",

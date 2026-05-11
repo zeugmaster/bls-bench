@@ -1,3 +1,8 @@
+//! SUPERSEDED — host baseline for the *additive-blinding* mock (the `crypto`
+//! crate), which does NOT match cashubtc/nutshell PR #999. Kept only for the
+//! historical pure-Rust-vs-`blst` comparison. See `crypto/src/lib.rs` and
+//! RESULTS.md; the current, PR-#999-accurate bench is `esp32c3-bench-blst`.
+//!
 //! Host baseline for the BLS-on-Cashu primitive bench.
 //!
 //! Run: `cargo bench -p host-bench`. Numbers print into target/criterion/.

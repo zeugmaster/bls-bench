@@ -639,6 +639,21 @@ fn main() -> ! {
     println!("correctness: keyed_verification={kv_ok}  pairing_verification={pv_ok}");
 
     println!();
+    println!("--- primitives ---");
+
+    // hash_to_curve into G1: RFC 9380 SSWU, expand_message_xmd<SHA-256>, with
+    // Cashu's DST. This is the building block underneath step1_alice,
+    // keyed_verification, pairing_verification and batch_verify.
+    time_it(format_args!("hash_to_g1 (RFC 9380 SSWU)"), 16, || {
+        let _ = black_box(hash_to_g1(black_box(secret_one)));
+    });
+    // One G1 scalar mul of an arbitrary point (= step2_bob, isolated here so
+    // step1_alice ≈ hash_to_g1 + g1_scalar_mul can be checked directly).
+    time_it(format_args!("g1_scalar_mul (arbitrary point)"), 16, || {
+        let _ = black_box(p1_mul(black_box(&b_one), black_box(&sk)));
+    });
+
+    println!();
     println!("--- per-proof BDHKE ops (multiplicative blinding) ---");
 
     time_it(format_args!("step1_alice (blind)"), 8, || {

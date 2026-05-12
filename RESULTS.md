@@ -77,6 +77,18 @@ where `hash_to_g1` (Fp square roots via `sqr_n_mul_mont_383`) and `final_exp`
 (Fp¹² cyclotomic squaring via `sqr_mont_382x`) are: `step1_alice` −31%,
 `keyed_verification` −29%, and the batch per-proof slope dropped 69 → 54 ms.
 
+### Primitives (measured directly)
+
+| Primitive | portable C blst | **MPI (all)** | pure-Rust `bls12_381` |
+|---|---:|---:|---:|
+| `hash_to_g1` — RFC 9380 SSWU, `expand_message_xmd<SHA-256>`, Cashu DST | 60.7 ms | **13.4 ms** | 884 ms |
+| `g1_scalar_mul` — one mul of an arbitrary G1 point | 128 ms | **18.5 ms** | 3.81 s |
+
+(`hash_to_g1` does: `expand_message_xmd` → two Fp elements → SSWU map each →
+add → clear cofactor. `step1_alice` ≈ `hash_to_g1` + one `g1_scalar_mul`:
+13.4 + 18.5 ≈ 32 ms, matching the 32.8 ms measured. The pure-Rust column is the
+legacy `bls12_381` mock — different DST, treat as order-of-magnitude.)
+
 ### F_p Montgomery multiply — the kernel
 
 | | portable C blst | MPI peripheral |

@@ -1,7 +1,7 @@
 //! SUPERSEDED — runs the additive-blinding mock from the `crypto` crate, which
-//! does NOT match cashubtc/nutshell PR #999 (the PR uses multiplicative
+//! does NOT match the NUT-00 BLS12-381 (v3) spec (the spec uses multiplicative
 //! blinding; see `crypto/src/lib.rs` for the full note). Kept only for the
-//! historical pure-Rust-vs-`blst` comparison. The current, PR-#999-accurate
+//! historical pure-Rust-vs-`blst` comparison. The current, NUT-00-v3-accurate
 //! bench is the `esp32c3-bench-blst` crate.
 //!
 //! BLS-on-Cashu primitive benchmark for ESP32-C3 (pure-Rust zkcrypto backend).

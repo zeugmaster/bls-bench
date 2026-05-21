@@ -1,6 +1,6 @@
 # legacy/ — superseded
 
-These crates predate [cashubtc/nutshell PR #999][pr] as a reference. They mock
+These crates predate the [NUT-00 BLS12-381 (v3) spec][pr]. They mock
 an **additive**-blinding BDHKE on BLS12-381:
 
 ```
@@ -13,9 +13,9 @@ mint:    verify a·Y == C
 
 …plus a separate BLS-signature-style verify path with a G2 key (`pk = a·G2`).
 
-That's **not** what PR #999 ended up doing. PR #999 uses **multiplicative**
-blinding (`B' = r·Y`, `C = r⁻¹·C' = a·Y`, verify `e(C, G2) == e(Y, K2)` with
-`K2 = a·G2` on G2 only — 96-byte keyset keys). The additive scheme here would
+That's **not** what NUT-00 (v3) does. The spec uses **multiplicative**
+blinding (`B' = r·Y`, `C = r⁻¹·C' = a·Y`, verify `e(C, G2) == e(Y, K)` with
+`K = a·G2` on G2 only — 96-byte keyset keys). The additive scheme here would
 need the mint key published on **both** G1 (for the `− r·K` unblind) and G2
 (for the pairing check) = **144-byte** keyset keys. It also hashes with a
 placeholder DST and uses the pure-Rust `bls12_381` (zkcrypto) backend rather
@@ -24,9 +24,9 @@ than `blst`.
 **Kept only for the historical pure-Rust-vs-`blst` per-primitive comparison**
 (the ~9-40×-per-op gap; see the appendix in `../RESULTS.md`). For
 protocol-accurate numbers use `../esp32c3-bench-blst/` — that's the bench that
-ports PR #999 faithfully.
+implements NUT-00 (v3) faithfully.
 
-[pr]: https://github.com/cashubtc/nutshell/pull/999
+[pr]: https://github.com/cashubtc/nuts/pull/371
 
 - `crypto/` — the additive-blinding BDHKE mock (`no_std`, zkcrypto backend),
   shared by the two benches below.

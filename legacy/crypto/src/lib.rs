@@ -1,16 +1,16 @@
 //! ╔══════════════════════════════════════════════════════════════════════╗
 //! ║ SUPERSEDED — do not use for protocol-accurate numbers.               ║
 //! ╠══════════════════════════════════════════════════════════════════════╣
-//! ║ This crate predates cashubtc/nutshell PR #999 as a reference. It     ║
-//! ║ mocks an *additive*-blinding BDHKE (`B' = Y + r·G`, `C = C' − r·K`), ║
-//! ║ which is NOT what PR #999 does — the PR uses *multiplicative*        ║
-//! ║ blinding (`B' = r·Y`, `C = r⁻¹·C' = a·Y`). Additive blinding would  ║
-//! ║ force the mint key onto both G1 (for the `− r·K` unblind) and G2     ║
-//! ║ (for the pairing check) = 144-byte keyset keys; multiplicative needs ║
-//! ║ only `K2 = a·G2` on G2 (96 bytes).                                  ║
+//! ║ This crate predates the NUT-00 BLS12-381 (v3) spec. It mocks an      ║
+//! ║ *additive*-blinding BDHKE (`B' = Y + r·G`, `C = C' − r·K`), which is ║
+//! ║ NOT what NUT-00 (v3) does — the spec uses *multiplicative* blinding  ║
+//! ║ (`B' = r·Y`, `C = r⁻¹·C' = a·Y`). Additive blinding would force the  ║
+//! ║ mint key onto both G1 (for the `− r·K` unblind) and G2 (for the      ║
+//! ║ pairing check) = 144-byte keyset keys; multiplicative needs only     ║
+//! ║ `K = a·G2` on G2 (96 bytes).                                         ║
 //! ║                                                                      ║
 //! ║ Kept only for the historical pure-Rust (zkcrypto `bls12_381`) vs     ║
-//! ║ `blst` comparison. The current, PR-#999-accurate bench is the        ║
+//! ║ `blst` comparison. The current, NUT-00-v3-accurate bench is the      ║
 //! ║ `esp32c3-bench-blst` crate; see RESULTS.md.                          ║
 //! ╚══════════════════════════════════════════════════════════════════════╝
 //!

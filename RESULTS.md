@@ -1,35 +1,59 @@
-# Results — Cashu-on-BLS on ESP32-C3, MPI-accelerated
+# Results — Cashu-on-BLS (NUT-00 v3) on ESP32-C3, MPI-accelerated
 
-All numbers below are from **`esp32c3-bench-blst/`** — the bench that ports
-[cashubtc/nutshell PR #999][pr] faithfully: multiplicative blinding
-(`B' = r·Y`, `C = r⁻¹·C' = a·Y`), mint pubkey `K2 = a·G2` on G2 only
+All numbers below are from **`esp32c3-bench-blst/`** — the bench that implements
+[NUT-00's BLS12-381 (v3) protocol][pr] (cashubtc/nuts PR #371): multiplicative
+blinding (`B_ = r·Y`, `C = r⁻¹·C_ = a·Y`), mint pubkey `K = a·G2` on G2 only
 (96-byte keyset keys), RFC 9380 SSWU hash-to-G1 with DST
-`CASHU_BLS12_381_G1_XMD:SHA-256_SSWU_RO_`, wallet-side `e(C, G2) == e(Y, K2)`,
-batch verify via random linear combinations grouped by unique keyset, DLEQ
-removed. Backend: `blst` 0.3.16, vendored + patched, portable C on RV32IMC,
-with the Montgomery multiply/square offloaded to the chip's RSA/MPI peripheral.
+`CASHU_BLS12_381_G1_XMD:SHA-256_SSWU_RO_`, wallet-side `e(C, G2) == e(Y, K)`,
+**mandatory point validation** on every received point, and **deterministic
+Fiat-Shamir batch verification** (SHA-256 transcript + rejection-sampled weights
+in `Fr*`). No DLEQ — NUT-12 scopes that to secp256k1. Backend: `blst` 0.3.16,
+vendored + patched, portable C on RV32IMC, with the Montgomery multiply/square
+offloaded to the chip's RSA/MPI peripheral.
 
-The `legacy/crypto/` + `legacy/esp32c3-bench/` + `legacy/host-bench/` crates are a *superseded*
-mock that used additive blinding and the pure-Rust `bls12_381` backend — see
-the bottom of this file for the (still-interesting) pure-Rust-vs-`blst` gap,
-and `legacy/crypto/src/lib.rs` for why those are no longer the reference.
+A startup **spec-conformance gate** checks the implementation against the NUT-00
+test vectors (`tests/00-tests.md`) byte-for-byte; every run below printed
+`match=true` for `Y/K/B_/C_/C`, the batch `challenge`, and both rejection-sampled
+weights, plus a bit-exact MPI-vs-software `mul_mont` diagnostic.
 
-[pr]: https://github.com/cashubtc/nutshell/pull/999
+The `legacy/` crates are a *superseded* mock (additive blinding, pure-Rust
+`bls12_381` backend) — see the appendix for the (still-interesting)
+pure-Rust-vs-`blst` gap, and `legacy/crypto/src/lib.rs` for why they're no longer
+the reference.
+
+[pr]: https://github.com/cashubtc/nuts/pull/371
+
+## What changed vs the pre-spec numbers
+
+This revision tracks the *spec* (nuts#371) rather than an implementation draft,
+and the timings rose accordingly — they now pay for work the spec mandates that
+the earlier bench skipped:
+
+- **Point validation (NUT-00 §Point Validation, flagged CRITICAL).** Every
+  received `B_`/`C_`/`C` (G1) and `K` (G2) is decompressed from canonical bytes
+  and checked for on-curve, non-identity, and prime-order-subgroup membership
+  (`uncompress` + `in_g1`/`in_g2`). That adds one G1 validation (~12 ms MPI) to
+  each per-proof op and to every batched proof, and one G2 validation (~21 ms
+  MPI) per distinct keyset.
+- **Fiat-Shamir batch weights.** Batch verify now derives its random-linear-
+  combination weights from a SHA-256 transcript over the proofs with per-proof
+  rejection sampling against `BLS_FR_ORDER` (≈ 2.2 hashes/proof), instead of
+  using arbitrary scalars.
 
 ## TL;DR
 
-- **blst portable C on the bare RV32:** `bdhke_full_round` 421 ms,
-  `pairing_verification` 1.21 s, batch-verifying a 10-proof token ≈ 3.7 s.
+- **blst portable C on the bare RV32:** `bdhke_full_round` 459 ms,
+  `pairing_verification` 1.31 s, a typical 10-proof token ≈ 4.2 s.
   Interactive-ish but slow.
 - **Routing blst's Montgomery mul/sqr through the C3's RSA/MPI peripheral**
   (a vendored `no_asm.h` patch — `mul_mont_n`, `mul_mont_nonred_n`,
-  `sqr_mont_382x` all call the hardware): **~4-5× across the board**.
-  `bdhke_full_round` **71.5 ms**, `pairing_verification` **278 ms**, a
-  10-proof token **≈ 0.8-1.1 s** — under today's secp256k1+DLEQ wallet
-  (~1.5 s for 10 proofs), on the same chip, no coprocessor.
-- Correctness gate green throughout (`keyed_verification` / `pairing_verification`
-  round-trip the issued proof), and an in-bench diagnostic confirms the MPI
-  `mul_mont` is bit-exact vs blst's software version.
+  `sqr_mont_382x` all call the hardware): **~4.5× across the board.**
+  `bdhke_full_round` **104 ms**, `pairing_verification` **304 ms**, a typical
+  10-proof token (one keyset) **≈ 0.93 s**, a realistic 3–4-keyset mix
+  **≈ 1.1-1.2 s** — at parity with today's secp256k1+DLEQ wallet (~1.5 s for
+  10 proofs), on the same chip, no coprocessor.
+- Spec-conformance gate green throughout (the NUT-00 test vectors round-trip
+  byte-for-byte), and the MPI `mul_mont` is bit-exact vs blst's software.
 
 ## Setup
 
@@ -42,84 +66,88 @@ and `legacy/crypto/src/lib.rs` for why those are no longer the reference.
   RSA peripheral.
 - **Profile:** release, `lto = "fat"`, `opt-level = 3`, `codegen-units = 1`,
   `-O3` for the C side. C cross-compiled with Apple Clang via the `cc` crate.
-- Each line below: 3-32 timed reps after one warm-up; min / median / max in µs.
+- Each line below: 3-32 timed reps after one warm-up; the tables show medians.
 
-## ESP32-C3 — Cashu-on-BLS operations, three states
+## ESP32-C3 — Cashu-on-BLS (v3) operations
 
-State 1 = portable-C blst (no MPI). State 2 = MPI for `mul_mont_n` only.
-State 3 = MPI for everything in the Fp/Fp²/Fp⁶/Fp¹² tower (`mul_mont_n` +
-`mul_mont_nonred_n` + `sqr_mont_382x` rewritten to reduced-input form).
-"speedup" is State 3 vs State 1.
+**State 1** = portable-C blst (no MPI). **State 3** = MPI for the whole
+Fp/Fp²/Fp⁶/Fp¹² tower (`mul_mont_n` + `mul_mont_nonred_n` + `sqr_mont_382x`).
+"speedup" is State 1 / State 3. (The original write-up also profiled an
+intermediate *State 2* — MPI for `mul_mont_n` only; this revision re-measures the
+two endpoints against the spec-accurate code and omits it.)
 
-| Operation | portable C | MPI (`mul_mont_n`) | **MPI (all)** | speedup |
-|---|---:|---:|---:|---:|
-| `step1_alice` (blind, `B' = r·Y`) | 195 ms | 47.8 ms | **32.8 ms** | 5.9× |
-| `step2_bob` (mint sign, `C' = a·B'`) | 132 ms | 18.5 ms | **18.5 ms** | 7.1× |
-| `step3_alice` (unblind, `C = r⁻¹·C'`) | 93 ms | 19.8 ms | **20.0 ms** | 4.6× |
-| `keyed_verification` (`C == a·Y`) | 199 ms | 51.0 ms | **36.0 ms** | 5.5× |
-| `bdhke_full_round` (step1+step2+step3) | 421 ms | 86.5 ms | **71.5 ms** | 5.9× |
-| `pairing_verification` (1 proof) | 1205 ms | 292.6 ms | **278.7 ms** | 4.3× |
-| `batch_verify_same_key`  N=1 | 1471 ms | 333 ms | **319 ms** | 4.6× |
-| ⋯ N=2 | 1722 ms | 402 ms | **373 ms** | 4.6× |
-| ⋯ N=4 | 2223 ms | 539 ms | **481 ms** | 4.6× |
-| ⋯ N=8 | 3226 ms | 815 ms | **697 ms** | 4.6× |
-| ⋯ N=16 | 5231 ms | 1367 ms | **1128 ms** | 4.6× |
-| ⋯ N=32 | 9241 ms | 2470 ms | **1991 ms** | 4.6× |
-| `batch_verify_distinct`  N=1 | 1471 ms | 333 ms | **319 ms** | 4.6× |
-| ⋯ N=2 | 2096 ms | 482 ms | **453 ms** | 4.6× |
-| ⋯ N=4 | 3348 ms | 779 ms | **721 ms** | 4.6× |
-| ⋯ N=8 | 5851 ms | 1372 ms | **1257 ms** | 4.7× |
-| ⋯ N=16 | 10858 ms | 2560 ms | **2328 ms** | 4.7× |
+| Operation | portable C | **MPI (all)** | speedup |
+|---|---:|---:|---:|
+| `step1_alice` (blind, `B_ = r·Y`) | 152 ms | **34.5 ms** | 4.4× |
+| `step2_bob` (validate `B_` + sign `C_ = a·B_`) | 153 ms | **34.0 ms** | 4.5× |
+| `step3_alice` (validate `C_` + unblind `C = r⁻¹·C_`) | 154 ms | **35.1 ms** | 4.4× |
+| `keyed_verification` (validate `C`, check `C == a·Y`) | 214 ms | **47.4 ms** | 4.5× |
+| `bdhke_full_round` (step1+step2+step3) | 459 ms | **104 ms** | 4.4× |
+| `pairing_verification` (1 proof) | 1311 ms | **304 ms** | 4.3× |
+| `batch_verify_same_key`  N=1 | 1503 ms | **347 ms** | 4.3× |
+| ⋯ N=2 | 1806 ms | **412 ms** | 4.4× |
+| ⋯ N=4 | 2411 ms | **542 ms** | 4.4× |
+| ⋯ N=8 | 3621 ms | **802 ms** | 4.5× |
+| ⋯ N=16 | 6041 ms | **1323 ms** | 4.6× |
+| ⋯ N=32 | 10881 ms | **2365 ms** | 4.6× |
+| `batch_verify_distinct`  N=1 | 1503 ms | **347 ms** | 4.3× |
+| ⋯ N=2 | 2256 ms | **510 ms** | 4.4× |
+| ⋯ N=4 | 3762 ms | **838 ms** | 4.5× |
+| ⋯ N=8 | 6773 ms | **1494 ms** | 4.5× |
+| ⋯ N=16 | 12795 ms | **2806 ms** | 4.6× |
 
-`step2_bob` and `step3_alice` don't move between State 2 and State 3 — they're
-pure G1 scalar multiplications, already all `mul_mont_n`. The State-3 wins land
-where `hash_to_g1` (Fp square roots via `sqr_n_mul_mont_383`) and `final_exp`
-(Fp¹² cyclotomic squaring via `sqr_mont_382x`) are: `step1_alice` −31%,
-`keyed_verification` −29%, and the batch per-proof slope dropped 69 → 54 ms.
+`same_key` keeps all N proofs under one keyset (`K` validated once); `distinct`
+gives each proof its own keyset, so the RHS gets one Miller loop + one G2
+validation per key — the batch worst case. The MPI speedup is uniform (~4.3-4.6×)
+because every operation bottoms out in the same Fp Montgomery kernel.
 
 ### Primitives (measured directly)
 
 | Primitive | portable C blst | **MPI (all)** | pure-Rust `bls12_381` |
 |---|---:|---:|---:|
-| `hash_to_g1` — RFC 9380 SSWU, `expand_message_xmd<SHA-256>`, Cashu DST | 60.7 ms | **13.4 ms** | 884 ms |
-| `g1_scalar_mul` — one mul of an arbitrary G1 point | 128 ms | **18.5 ms** | 3.81 s |
+| `hash_to_g1` — RFC 9380 SSWU, `expand_message_xmd<SHA-256>`, Cashu DST | 60.6 ms | **13.4 ms** | 884 ms |
+| `g1_scalar_mul` — one mul of an arbitrary G1 point | 88.6 ms | **18.4 ms** | 3.81 s |
+| `point_validate_g1` — `uncompress` + `in_g1` (per received G1: `B_`/`C_`/`C`) | 61.1 ms | **12.2 ms** | — |
+| `point_validate_g2` — `uncompress` + `in_g2` (per keyset key `K`) | 87.8 ms | **21.0 ms** | — |
 
-(`hash_to_g1` does: `expand_message_xmd` → two Fp elements → SSWU map each →
-add → clear cofactor. `step1_alice` ≈ `hash_to_g1` + one `g1_scalar_mul`:
-13.4 + 18.5 ≈ 32 ms, matching the 32.8 ms measured. The pure-Rust column is the
-legacy `bls12_381` mock — different DST, treat as order-of-magnitude.)
+(`step1_alice` ≈ `hash_to_g1` + `g1_scalar_mul` + serialisation: 13.4 + 18.4 ≈
+32 ms, matching the 34.5 ms measured. The pure-Rust column is the legacy
+`bls12_381` mock — different DST, no validation — treat as order-of-magnitude.)
 
 ### F_p Montgomery multiply — the kernel
 
 | | portable C blst | MPI peripheral |
 |---|---:|---:|
-| one `blst_fp_mul` (single call, incl. operand I/O) | 44 µs | 7-8 µs |
-| `blst_fp_mul` ×100 chained (per-call, steady state) | 43.4 µs | 6.3 µs |
+| one `blst_fp_mul` (single call, incl. operand I/O) | 44 µs | 8 µs |
+| `blst_fp_mul` ×100 chained (per-call, steady state) | 43.6 µs | 6.4 µs |
 
-**≈ 6.9× per Montgomery multiplication.** Of the 6.3 µs MPI per-call cost,
+**≈ 6.9× per Montgomery multiplication.** Of the 6.4 µs MPI per-call cost,
 roughly 1.5 µs is the actual peripheral multiply and ~5 µs is the operand RAM
 I/O — which is why the integration caches the modulus / `n0` / zero exponent
 resident in the peripheral and skips re-writing operand A on `t = t·x` chains.
+(In State 3 the bench's own `blst_fp_mul` reads ~7 µs because it too routes
+through the peripheral; the 44 µs above is the State-1 portable-C measurement.)
 
-## Linear models & wallet-flow projections (State 3)
+## Linear models & wallet-flow projections (State 3, MPI)
 
-- same-keyset batch verify: **≈ 265 ms + 54 ms·N**
-- distinct-keyset batch verify: **≈ 185 ms + 134 ms·N**
-  (the ~134 ms/proof ≈ 54 ms per-proof work + ~80 ms for the extra RHS Miller
-  loop the new keyset introduces)
+- same-keyset batch verify: **≈ 282 ms + 65 ms·N**
+- distinct-keyset batch verify: **≈ 183 ms + 164 ms·N**
+  (each extra unique keyset adds ≈ 99 ms — one RHS Miller loop + its `fp12_mul`
+  + one G2 validation)
 
 For a **10-proof token** (Cashu denominations are powers of two, so a token's
 proof count = popcount of the amount):
 
 | Scenario | portable C | MPI (all) |
 |---|---:|---:|
-| all proofs under one keyset (typical) | 3.72 s | **≈ 805 ms** |
-| every proof a distinct keyset (worst case) | 7.15 s | **≈ 1.53 s** |
-| realistic mix (3-4 unique keysets) | ~4 s | **≈ 1.0-1.1 s** |
+| all proofs under one keyset (typical) | 4.23 s | **≈ 0.93 s** |
+| realistic mix (3–4 unique keysets) | ~5.1-5.6 s | **≈ 1.1-1.2 s** |
+| every proof a distinct keyset (worst case) | 8.28 s | **≈ 1.82 s** |
 
 For comparison, today's secp256k1 wallet with NUT-12 DLEQ verification handles a
 10-proof token in roughly 1.5 s on the same chip — so **MPI-accelerated
-Cashu-on-BLS is at parity or faster**, with no extra hardware.
+Cashu-on-BLS is at parity** for typical and realistic loads (~0.9-1.2 s), with
+the all-distinct-keyset worst case (~1.8 s) modestly above, and no extra hardware.
 
 ## How the MPI integration works
 
@@ -144,36 +172,54 @@ and exits — recovering the ~50% the C3's standard "double mul" modmult wastes,
 [per the ESP32 forum][forum]). For the rare 256-bit Fr `mul_mont` it falls back
 to a portable Rust schoolbook Montgomery multiply.
 
-A pre-existing bug in the bench's BDHKE was also fixed along the way: scalars
-were handed to `blst_p1_mult` / `blst_p2_mult` in *big-endian*, but those take
-*little-endian*, so `step1` used a byte-reversed `r` and `step3` a byte-reversed
-`r⁻¹` — `reverse(r⁻¹)·reverse(r) ≠ 1`, the blinding never cancelled, and
-verification silently failed. Fixed (`scalar_to_be` → `scalar_to_le`) and a
-correctness gate added so it can't regress quietly again.
+A pre-existing bug in the bench's BDHKE was fixed earlier: scalars were handed to
+`blst_p1_mult` / `blst_p2_mult` in *big-endian*, but those take *little-endian*,
+so `step1` used a byte-reversed `r` and `step3` a byte-reversed `r⁻¹` —
+`reverse(r⁻¹)·reverse(r) ≠ 1`, the blinding never cancelled, and verification
+silently failed. Fixed (`scalar_to_le`), and the spec-conformance gate now makes
+any such regression loud.
 
 [forum]: https://www.esp32.com/viewtopic.php?t=23830
 
+## Spec conformance
+
+The startup gate reproduces the NUT-00 test vectors (`tests/00-tests.md`) on-chip:
+
+- **Single-proof round-trip** (secret `"test_message"`, `r = 3`, `a = 2`):
+  `Y = hash_to_curve_G1(secret)`, `K = a·G2`, `B_ = r·Y`, `C_ = a·B_`,
+  `C = r⁻¹·C_` — all five compressed encodings match the vector byte-for-byte,
+  and `e(C, G2) == e(Y, K)`.
+- **Batch** (two proofs under `K = 2·G2`): the SHA-256 `challenge` and both
+  rejection-sampled weights match the vector — `weight_1` is accepted at
+  `ctr = 4`, `weight_2` at `ctr = 0`, exercising the reject-and-resample path —
+  and the multi-pairing check returns `true`.
+
+One subtlety the `weight_1` vector pins down: the weight derivation must compare
+each candidate hash against `BLS_FR_ORDER` *directly*. `blst_scalar_from_be_bytes`
+reduces an out-of-range input modulo the order (and reports success) rather than
+rejecting it, so using its boolean as the `< order` test would silently accept a
+reduced value at `ctr = 0` instead of resampling to `ctr = 4`.
+
 ## Caveats
 
-- **The verification timings measure the crypto functions, not the
-  proof-deserialization around them.** PR #999's `pairing_verification` /
-  `batch_pairing_verification` take already-parsed `PublicKey` objects, so the
-  bench matches the functions exactly — but a wallet verifying a *received*
-  token first `uncompress`es each proof's 48-byte G1 `C` (≈ 1 Fp square root,
-  ~3 ms with MPI). For a 10-proof token that's ≈ +30 ms on the ~800 ms total
-  → the bench under-counts the end-to-end cost by ~4%. (Keyset `K2`s are
-  uncompressed once at keyset load and cached.)
-- **PR #999 has no subgroup-membership checks** on received points
-  (`BlsPublicKey(bytes.fromhex(...))` just `uncompress`es). A hardened version
-  would add `blst_p1_in_g1(C)` / `blst_p2_in_g2(K2)` (≈ +1 endomorphism check
-  per point) to defend against subgroup-confusion attacks on the pairing.
-  Not modelled here either.
-- `keyed_verification` compares points by compressing both to 48 bytes; the PR
-  uses native point equality — a slight *over*-estimate of that mint-side op.
-- Test secrets are short ASCII; real Cashu secrets are longer JSON-ish strings
-  → at most one extra SHA-256 block in `expand_message_xmd` → negligible.
-- `mul_mont_sparse_256` (256-bit Fr) is still software — rare in this workload
-  (`blst_fr` conversions in `step3`'s inversion path), a few calls per round.
+- **Mint keys are validated once per keyset, not per proof.** A wallet loads a
+  keyset's `K`, validates it once (`uncompress` + `in_g2`, ~21 ms MPI) and caches
+  it; `batch_pairing_verification` mirrors this (each distinct `K` validated on
+  first use). The per-proof received points (`B_`, `C_`, `C`) are validated
+  inline every time, since they arrive fresh. (The standalone
+  `pairing_verification` row validates its `K` on the call — a cold verify; a
+  warm wallet with the keyset already cached saves that ~21 ms.)
+- **The verification timings measure the crypto, not proof JSON/CBOR parsing.**
+  The bench feeds already-deserialised secrets and the compressed point bytes; a
+  real wallet also parses the surrounding token structure.
+- `keyed_verification` compares `C` to `a·Y` by compressing both to 48 bytes; a
+  mint using native point equality would shave a little off that mint-side op.
+- Test secrets are short ASCII; real Cashu secrets are longer (a 64-char hex
+  string is recommended) → at most one extra SHA-256 block in
+  `expand_message_xmd` → negligible.
+- `mul_mont_sparse_256` (256-bit `Fr`) is still software — rare in this workload
+  (the `blst_fr` inversion in `step3` plus the batch-weight scalars), a few calls
+  per round.
 - Single-task on a quiet chip. With Wi-Fi + a UI competing, expect 1.5-2×
   degradation.
 - `blst`'s portable C is constant-time but has not been side-channel-audited on
@@ -186,14 +232,14 @@ cd esp32c3-bench-blst && cargo run --release
 ```
 
 Flashes the C3 and streams the timings over UART. The run prints the F_p kernel
-microbench, the correctness gate, the MPI-vs-software bit-exact diagnostic, and
-then the full Cashu-on-BLS operation sweep.
+microbench, the spec-conformance gate, the MPI-vs-software bit-exact diagnostic,
+and then the full Cashu-on-BLS operation sweep.
 
 ## Appendix — pure-Rust (`bls12_381`) vs `blst`, on RV32
 
-From the *superseded* `legacy/crypto/` + `legacy/esp32c3-bench/` mock (additive blinding, a
-placeholder DST — so **not** an op-for-op match with the table above; treat as
-order-of-magnitude only). It's why this project uses `blst`:
+From the *superseded* `legacy/crypto/` + `legacy/esp32c3-bench/` mock (additive
+blinding, a placeholder DST — so **not** an op-for-op match with the table above;
+treat as order-of-magnitude only). It's why this project uses `blst`:
 
 | Operation | `bls12_381` 0.8 (pure Rust) | `blst` portable C | gap |
 |---|---:|---:|---:|
@@ -206,4 +252,4 @@ order-of-magnitude only). It's why this project uses `blst`:
 The win is algorithmic, not assembly — dedicated squaring, lazy reduction in
 F_p¹², optimal addition chains, GLV decomposition, and Clang generating better
 code from blst's carry-aware C than rustc does from trait-heavy Rust. On top of
-that, the MPI-peripheral patch above adds another ~4-5× over portable-C blst.
+that, the MPI-peripheral patch above adds another ~4.5× over portable-C blst.
